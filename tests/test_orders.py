@@ -135,3 +135,32 @@ def test_send_with_nothing_to_send_is_422(db):
         assert False, "expected a 422"
     except OrderError as error:
         assert error.status == 422
+
+
+def test_concurrent_retry_has_one_result_and_print_job(client, db, login, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+    from app.models import MenuItem, OrderItem
+    from app.api.routes import orders
+
+    headers = login("BAR1")
+    party = client.post("/api/v1/parties", headers=headers,
+                        json={"seat": "BAR1", "party_name": "Retry"}).json()
+    url = f"/api/v1/parties/{party['id']}/send"
+    payload = {"request_id": str(uuid4()), "items": [{"menu_item_id": db.query(MenuItem).first().id, "qty": 1}]}
+    prints = []
+    monkeypatch.setattr(orders, "print_order_lines", lambda *args: prints.append(args))
+    barrier = Barrier(2)
+
+    def send(_):
+        barrier.wait()
+        return client.post(url, headers=headers, json=payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, retry = pool.map(send, range(2))
+    assert first.status_code == retry.status_code == 200
+    assert first.json() == retry.json()
+    assert db.query(OrderItem).count() == len(prints) == 1
+    payload["items"][0]["qty"] = 3
+    assert client.post(url, headers=headers, json=payload).status_code == 409

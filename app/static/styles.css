@@ -582,3 +582,14 @@ td { border-color: var(--parchment-dark) !important; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .audit-table td { vertical-align: top; }
 .audit-when { white-space: nowrap; }
+
+/* Shelf-by-shelf count entry on handheld stations. */
+.stock-tool { max-width: 58rem; margin-inline: auto; overflow-x: auto; }
+.stock-tool > button, .stock-tool details button { min-height: 44px; margin: .25rem .45rem .25rem 0; }
+.stock-tool label { display: block; max-width: 29rem; margin: .7rem 0; font-weight: 600; }
+.stock-tool label input { box-sizing: border-box; display: block; width: 100%; min-height: 44px; margin-top: .25rem; font-size: 1.1rem; }
+.stock-tool .stock-unit { display: flex; gap: .75rem; flex-wrap: wrap; }
+.stock-tool details { margin-block: 1rem; }
+.stock-tool summary { cursor: pointer; font-weight: 600; }
+.stock-tool [aria-live] { min-height: 1.4em; }
+.stock-tool .stock-next { min-width: 7rem; font-weight: 700; }

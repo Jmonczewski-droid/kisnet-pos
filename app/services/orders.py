@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 from app.models import Order, OrderItem, Party, MenuItem
 from app.schemas.order import OrderOut, OrderItemOut, OrderItemsIn, OrderItemPatch
+from app.services.closeout import lock_orders
 from app.core.time import utcnow
 from fastapi import HTTPException
 
@@ -102,6 +103,8 @@ def _append_items(session: Session, user, order: Order, lines, changed: bool) ->
 
 def add_items(session: Session, user, party, items: OrderItemsIn) -> Order:
     """Add items to the party's open order (creating it if needed)."""
+    lock_orders(session)
+    session.refresh(party)
     party = _ensure_party_open(session, party.id)
     if not can_order(user, party):
         raise OrderError(403, "Not authorized to add items to this party")
@@ -120,11 +123,13 @@ def add_items(session: Session, user, party, items: OrderItemsIn) -> Order:
     return order
 
 
-def send_ticket(session: Session, user, party, new_items, updates, voids) -> Order:
+def send_ticket(session: Session, user, party, new_items, updates, voids, *, submission=None) -> Order:
     """
     Send the ticket in one step: new lines, quantity/note changes to sent lines,
     and voids. Nothing is saved until this is called.
     """
+    lock_orders(session)
+    session.refresh(party)
     party = _ensure_party_open(session, party.id)
     if not can_order(user, party):
         raise OrderError(403, "Not authorized to send items for this party")
@@ -169,6 +174,10 @@ def send_ticket(session: Session, user, party, new_items, updates, voids) -> Ord
 
     changed = len(order.items) > 0
     _append_items(session, user, order, new_items, changed)
+    if submission is not None:
+        session.flush()
+        session.refresh(order)
+        submission.response = order_out(order).model_dump_json()
     session.commit()
     session.refresh(order)
     return order
@@ -177,6 +186,11 @@ def send_ticket(session: Session, user, party, new_items, updates, voids) -> Ord
 def update_item(session: Session, user, item: OrderItem, patch: OrderItemPatch) -> OrderItem:
     """Update an existing order item."""
     # Verify the item exists and is not voided or bumped
+    lock_orders(session)
+    session.refresh(item)
+    session.refresh(item.order)
+    if item.order.status == "canceled":
+        raise OrderError(409, "Check is canceled")
     if item.voided:
         raise OrderError(409, "Cannot modify a voided item")
     if item.bumped_at:
@@ -204,6 +218,11 @@ def update_item(session: Session, user, item: OrderItem, patch: OrderItemPatch) 
 def void_item(session: Session, user, item: OrderItem) -> None:
     """Void an existing order item."""
     # Verify the item exists and is not already voided or bumped
+    lock_orders(session)
+    session.refresh(item)
+    session.refresh(item.order)
+    if item.order.status == "canceled":
+        raise OrderError(409, "Check is canceled")
     if item.voided:
         raise OrderError(409, "Item is already voided")
     if item.bumped_at:
@@ -221,6 +240,8 @@ def void_item(session: Session, user, item: OrderItem) -> None:
 def complete_order(session: Session, user, party) -> Order:
     """Complete the open order for a party."""
     # Ensure party exists
+    lock_orders(session)
+    session.refresh(party)
     party = _ensure_party_exists(session, party.id)
     
     # Check permissions

@@ -95,11 +95,16 @@ def bump_ticket(session: Session, user, order_id: int, track: str) -> int:
 
 def bump_track(session: Session, order_id: int, track: str) -> int:
     """Bump one order's items on one track. Callers check access."""
+    from app.services.closeout import lock_orders
+    lock_orders(session)
     # Get the order
     order = session.get(Order, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     
+    if order.status == "canceled":
+        raise HTTPException(409, "Check is canceled")
+
     # Filter items for the specific track and not bumped yet
     items_to_bump = [item for item in order.items 
                      if item.category == track and item.bumped_at is None]

@@ -207,6 +207,8 @@ def get_party_detail(session: Session, user, party_id: int) -> PartyDetail:
 
 def close_party(session: Session, user, party_id: int) -> PartyDetail:
     """Close an existing party."""
+    from app.services.closeout import lock_orders
+    lock_orders(session)
     party = session.get(Party, party_id)
     if not party:
         raise PartyError(404, "Party not found")

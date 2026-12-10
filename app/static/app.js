@@ -59,7 +59,7 @@ function stationFor(role) {
 }
 
 // KISoffice (database management): the owner only
-const OWNER_PATHS = ['/employees', '/permissions', '/recipes', '/devices', '/audit'];
+const OWNER_PATHS = ['/employees', '/permissions', '/recipes', '/devices', '/audit', '/profitability'];
 
 function isOwner() {
     return !!state.employee && state.employee.access === 'owner';
@@ -68,6 +68,7 @@ function isOwner() {
 function canVisit(role, path) {
     if (OWNER_PATHS.includes(path)) return role === 'admin' && isOwner();
     if (role === 'admin') return path in SCREENS;
+    if (path === '/inventory') return !!role;
     if (path === '/timecard') return true;
     if (role === 'bartender') return path === '/bar' || path === '/barseats';
     return path === stationFor(role);
@@ -188,6 +189,7 @@ function showAddItemPopover(button, item, party, root, role = 'server') {
             alert('Quantity must be at least 1');
             return;
         }
+        if (waitForSend(party.id)) return;
         draftFor(party.id).newLines.push({
             menu_item_id: parseInt(item.id, 10),
             name: item.name,
@@ -283,6 +285,16 @@ function draftFor(partyId) {
         window.KIS.drafts[partyId] = { newLines: [], edits: {}, voids: {} };
     }
     return window.KIS.drafts[partyId];
+}
+
+function pendingSendKey(partyId) {
+    return `kisnet.send.${state.employee.id}.${partyId}`;
+}
+
+function waitForSend(partyId) {
+    if (!sessionStorage.getItem(pendingSendKey(partyId))) return false;
+    alert('Finish the pending send before changing or closing this check.');
+    return true;
 }
 
 function hasStagedChanges(draft) {
@@ -439,7 +451,10 @@ function drawTicketList() {
 
     list.innerHTML = rows.length ? rows.join('') : '<p>No items yet. Add items from the menu.</p>';
     document.getElementById('ticket-total').textContent = `Total: $${(total / 100).toFixed(2)}`;
-    document.getElementById('ticket-send').disabled = !hasStagedChanges(draft);
+    const pending = sessionStorage.getItem(pendingSendKey(ticket.partyId));
+    const send = document.getElementById('ticket-send');
+    send.disabled = draft.sending || (!pending && !hasStagedChanges(draft));
+    send.textContent = draft.sending ? 'Sending…' : pending ? 'Retry pending send' : 'Send';
 }
 
 function ticketRow(key, name, qty, notes, lineTotal, badges, voided, selectedKey, isSent = false) {
@@ -492,6 +507,7 @@ function drawTicketEditor() {
 }
 
 function updateSelectedLine(line) {
+    if (waitForSend(window.KIS.ticket.partyId)) return;
     const qty = parseInt(document.getElementById('tk-qty').value, 10);
     const notes = document.getElementById('tk-notes').value.trim();
     if (!(qty >= 1)) {
@@ -510,6 +526,7 @@ function updateSelectedLine(line) {
 }
 
 function toggleSelectedLine(line) {
+    if (waitForSend(window.KIS.ticket.partyId)) return;
     const ticket = window.KIS.ticket;
     const draft = draftFor(ticket.partyId);
     if (line.isNew) {
@@ -529,6 +546,7 @@ function toggleSelectedLine(line) {
 
 // Payment: asks for confirmation, then closes the table (payment is assumed accepted)
 function confirmPayment(party, role) {
+    if (waitForSend(party.id)) return;
     const draft = draftFor(party.id);
     const warning = hasStagedChanges(draft) ? '<p class="status-note">Changes that have not been sent will be lost.</p>' : '';
     const body = openModal('Send to payment', `
@@ -561,7 +579,10 @@ function sendToPayment() {
 function sendTicket() {
     const ticket = window.KIS.ticket;
     const draft = draftFor(ticket.partyId);
-    if (!hasStagedChanges(draft)) return;
+    const partyId = ticket.partyId;
+    const key = pendingSendKey(partyId);
+    const pending = sessionStorage.getItem(key);
+    if (draft.sending || (!pending && !hasStagedChanges(draft))) return;
 
     const body = {
         items: draft.newLines.map(line => ({ menu_item_id: line.menu_item_id, qty: line.qty, notes: line.notes || null })),
@@ -569,16 +590,31 @@ function sendTicket() {
         voids: Object.entries(draft.voids).filter(([, removed]) => removed).map(([id]) => parseInt(id, 10))
     };
 
-    api(`/api/v1/parties/${ticket.partyId}/send`, { method: 'POST', body: JSON.stringify(body) })
+    // getRandomValues also works on the restaurant's local HTTP network.
+    const request = pending || JSON.stringify({ ...body, request_id: Array.from(
+        crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('') });
+    sessionStorage.setItem(key, request);
+    draft.sending = true;
+    drawTicketList();
+    api(`/api/v1/parties/${partyId}/send`, { method: 'POST', body: request })
         .then(() => {
+            sessionStorage.removeItem(key);
             draft.newLines = [];
             draft.edits = {};
             draft.voids = {};
+            if (ticket.partyId !== partyId) return;
             ticket.selectedKey = null;
             setTicketStatus('Sent to the kitchen and bar.');
             return refreshTicketPanel();
         })
-        .catch(error => alert('Could not send: ' + error.message));
+        .catch(error => {
+            if ([403, 404, 409, 422].includes(error.status)) sessionStorage.removeItem(key);
+            alert('Could not confirm send: ' + error.message);
+        })
+        .finally(() => {
+            draft.sending = false;
+            if (ticket.partyId === partyId && document.getElementById('ticket-send')) drawTicketList();
+        });
 }
 
 function renderPartyDetails(root, party, role) {
@@ -2057,6 +2093,94 @@ function loadAudit(older) {
 }
 
 // Daily Summary (admin): totals for one business day, items by popularity, and the End of Day export
+function renderProfitability(root) {
+    root.innerHTML = `<div class="card"><h2>Estimated monthly P&amp;L</h2>
+        <label>Month <input id="pl-month" type="month" value="${isoDay(new Date()).slice(0,7)}"></label>
+        <button id="pl-obligation">Add recurring obligation</button>
+        <button id="pl-rate">Record an actual cost rate</button><button id="pl-export">Export P&amp;L</button>
+        <div id="pl-results"></div></div>`;
+    const month = root.querySelector('#pl-month');
+    const results = root.querySelector('#pl-results');
+    const url = () => '/api/v1/owner/profitability?month=' + month.value + '-01';
+    const money = n => n === null ? 'Incomplete' : '$'+(n/100).toFixed(2);
+    async function load() {
+        const selected = month.value;
+        try {
+            const r = await api(url());
+            if (month.value !== selected) return;
+            const rows = [['Closed-check sales',r.sales_cents],['Recipe cost of items sent',r.food_cents],
+                ['Hourly labor from timecards',r.labor_cents],['Recurring expenses',r.overhead_cents],
+                ['Estimated profit before tax',r.profit_cents],['Recurring payments due (includes principal)',r.obligations_due_cents]];
+            results.innerHTML = `<table class="data-table"><tbody>${rows.map(([k,v])=>`<tr><th>${k}</th><td>${money(v)}</td></tr>`).join('')}<tr><th>Estimated margin</th><td>${r.margin_percent === null ? 'Unavailable' : r.margin_percent.toFixed(2)+'%'}</td></tr></tbody></table>
+                ${r.missing.length ? '<h3>Missing cost records</h3><ul>'+r.missing.map(m=>'<li>'+escapeHtml(m)+'</li>').join('')+'</ul>' : ''}
+                <h3>Recurring obligations</h3>${r.obligations.length ? r.obligations.map(o=>`<p>${escapeHtml(o.name)} · ${escapeHtml(o.category)} · ${money(o.amount_cents)} every ${o.months} month(s) · ${o.due_this_month ? 'due '+o.due_this_month : 'no installment this month'} <button data-end-obligation="${o.id}">Set end date</button></p>`).join('') : '<p>No recurring obligations recorded.</p>'}`;
+            results.querySelectorAll('[data-end-obligation]').forEach(button => button.onclick = () => {
+                const body = openModal('End recurring obligation','<form><label>Last effective date <input name="ends" type="date" required></label><button>Save end date</button></form>');
+                body.querySelector('form').onsubmit = async e => {
+                    e.preventDefault();
+                    try {
+                        await api('/api/v1/owner/obligations/'+button.dataset.endObligation+'/end?ends='+e.target.ends.value,{method:'PATCH'});
+                        closeModal(); load();
+                    } catch (err) { alert(err.message); }
+                };
+            });
+        } catch (e) { results.textContent = e.message; }
+    }
+    month.onchange = load;
+    root.querySelector('#pl-obligation').onclick = () => {
+        const body = openModal('Recurring obligation', `<form>
+            <fieldset><legend>1. What recurring bill do you pay?</legend><label>Name <input name="name" required maxlength="100"></label>
+            <label>Category <select name="category">${['Utilities','Insurance','Rent','Debt','Other'].map(c=>`<option>${c}</option>`).join('')}</select></label>
+            <button type="button" id="pl-next">Next</button></fieldset>
+            <fieldset hidden><legend>2. Amount and schedule</legend>
+            <label>Payment in dollars <input name="amount" type="number" min="0" step=".01" required></label>
+            <label id="principal-label">Debt principal included in payment <input name="principal" type="number" min="0" step=".01" value="0"></label>
+            <label>Frequency <select name="months"><option value="1">Monthly</option><option value="3">Quarterly</option><option value="12">Annual</option></select></label>
+            <label>First due date <input name="due" type="date" required></label><label>Ends (optional) <input name="ends" type="date"></label>
+            <button type="button" id="pl-back">Back</button><button>Save obligation</button></fieldset></form>`);
+        const form = body.querySelector('form'), steps = form.querySelectorAll('fieldset');
+        body.querySelector('#pl-next').onclick = () => {
+            if (!form.elements.name.reportValidity()) return;
+            steps[0].hidden=true; steps[1].hidden=false;
+            body.querySelector('#principal-label').hidden = form.category.value !== 'Debt';
+        };
+        body.querySelector('#pl-back').onclick = () => { steps[0].hidden=false; steps[1].hidden=true; };
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const data = {name:form.elements.name.value,category:form.category.value,amount_cents:Math.round(form.amount.value*100),
+                principal_cents:form.category.value==='Debt'?Math.round(form.principal.value*100):0,months:Number(form.months.value),
+                due:form.due.value,ends:form.ends.value||null};
+            try { await api('/api/v1/owner/obligations',{method:'POST',body:JSON.stringify(data)}); closeModal(); load(); }
+            catch (err) { alert(err.message); }
+        };
+    };
+    root.querySelector('#pl-rate').onclick = () => {
+        const body = openModal('Record an actual cost rate', `<form>
+            <label>Source <select name="kind"><option value="ingredient">Ingredient invoice</option><option value="wage">Employee pay rate</option></select></label>
+            <label>Ingredient name or employee code <input name="name" required></label>
+            <label>Recipe unit or hour <input name="unit" required></label>
+            <label>Dollars per unit <input name="dollars" type="number" step=".000001" min="0" required></label>
+            <label>Effective from <input name="effective" type="date" required></label><button>Save rate</button></form>`);
+        const form = body.querySelector('form');
+        form.kind.onchange = () => { form.unit.value = form.kind.value === 'wage' ? 'hour' : ''; };
+        form.onsubmit = async e => {
+            e.preventDefault();
+            try { await api('/api/v1/owner/cost-rate',{method:'PUT',body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+                closeModal(); load(); } catch(err) { alert(err.message); }
+        };
+    };
+    root.querySelector('#pl-export').onclick = async () => {
+        try {
+            const response = await fetch(url()+'&export=true',{headers:{Authorization:'Bearer '+sessionStorage.getItem('kisnet.token')}});
+            if (!response.ok) throw Error('P&L export failed');
+            const href = URL.createObjectURL(await response.blob());
+            const link = document.createElement('a'); link.href=href; link.download='estimated-pl-'+month.value+'.csv'; link.click();
+            setTimeout(()=>URL.revokeObjectURL(href),1000);
+        } catch(err) { alert(err.message); }
+    };
+    load();
+}
+
 function renderSummary(root) {
     root.innerHTML = `
         <div class="card">
@@ -2080,9 +2204,11 @@ function loadSummary() {
     const body = document.getElementById('sum-body');
     Promise.all([
         api(`/api/v1/reports/summary?day=${day}`),
-        api(`/api/v1/reports/items?day=${day}`)
+        api(`/api/v1/reports/items?day=${day}`),
+        api(`/api/v1/reports/open-checks?day=${day}`),
+        api(`/api/v1/admin/cancellations?day=${day}`)
     ])
-    .then(([summary, items]) => {
+    .then(([summary, items, checks, cancellations]) => {
         const money = cents => `$${(cents / 100).toFixed(2)}`;
         const itemTable = (title, rows) => `
             <div>
@@ -2095,24 +2221,58 @@ function loadSummary() {
             </div>`;
         body.innerHTML = `
             <div class="stat-cards">
-                <div class="stat-card"><span>Total sales</span><strong>${money(summary.total_sales_cents)}</strong></div>
+                <div class="stat-card"><span>Closed-check sales</span><strong>${money(summary.closed_sales_cents)}</strong></div>
+                <div class="stat-card"><span>Items sent (includes open checks)</span><strong>${money(summary.total_sales_cents)}</strong></div>
                 <div class="stat-card"><span>Tickets</span><strong>${summary.ticket_count}</strong></div>
                 <div class="stat-card"><span>Average ticket</span><strong>${money(summary.average_ticket_cents)}</strong></div>
             </div>
+            <details ${checks.length ? "open" : ""}>
+                <summary><strong>Open checks: ${checks.length}</strong> · ${money(checks.reduce((n, c) => n + c.amount_cents, 0))}</summary>
+                <p>Resolve every open check before running End of Day.</p>
+                ${checks.length ? `<table class="data-table"><thead><tr><th>Check</th><th>Table / party</th><th>Server</th><th>Opened</th><th>Amount</th></tr></thead>
+                <tbody>${checks.map(c => `<tr><td><button data-review-check="${c.id}">Review #${c.id}</button></td><td>${escapeHtml(c.seat)} · ${escapeHtml(c.party)}</td>
+                <td>${escapeHtml(c.server || 'Unassigned')}</td><td>${fmtDate(c.opened_at)}</td><td>${money(c.amount_cents)}</td></tr>`).join('')}</tbody></table>` : '<p>No open checks.</p>'}
+            </details>
+            <details><summary>Cancellations: ${cancellations.length} · ${money(cancellations.reduce((n,c) => n+c.amount_cents,0))}</summary>
+                ${cancellations.map(c => `<p>#${c.id} · ${money(c.amount_cents)} · ${escapeHtml(c.actor)} · ${fmtDate(c.at)} · ${escapeHtml(c.reason)}</p>`).join('')}
+            </details>
             <div class="item-columns">
                 ${itemTable('Food', items.food)}
                 ${itemTable('Drinks', items.drinks)}
             </div>`;
+        document.getElementById('sum-end').disabled = checks.length > 0;
+        body.querySelectorAll('[data-review-check]').forEach(button =>
+            button.onclick = () => reviewOpenCheck(button.dataset.reviewCheck, day));
     })
     .catch(error => {
         body.innerHTML = `<p class="status-note">Could not load the summary (${escapeHtml(error.message)}).</p>`;
     });
 }
 
+async function reviewOpenCheck(id, day) {
+    try {
+        const check = await api(`/api/v1/admin/checks/${id}`);
+        const body = openModal(`Review check #${id}`, `<p>Table ${escapeHtml(check.seat)}</p>
+            ${check.items.map(i => `<p>${i.qty} × ${escapeHtml(i.name)} · ${i.voided ? 'VOID' : '$'+(i.total/100).toFixed(2)}</p>`).join('')}
+            <form><label>Reason for canceling this unpaid check <input required maxlength="500" name="reason"></label>
+            <p>Cancellation releases the table and retains the items for food-cost review.</p>
+            <button>Cancel unpaid check</button><button type="button" id="keep-check">Keep open</button></form>`);
+        body.querySelector('#keep-check').onclick = closeModal;
+        body.querySelector('form').onsubmit = async event => {
+            event.preventDefault();
+            try {
+                await api(`/api/v1/admin/checks/${id}/cancel`, {method:'POST',body:JSON.stringify({day, reason:event.target.reason.value})});
+                closeModal();
+                loadSummary();
+            } catch (error) { alert(error.message); }
+        };
+    } catch (error) { alert(error.message); }
+}
+
 function confirmEndOfDay() {
     const day = document.getElementById('sum-date').value;
     const body = openModal('End of day', `
-        <p>Export the sales for <strong>${escapeHtml(day)}</strong> to files on the server?</p>
+        <p>Export the sales for <strong>${escapeHtml(day)}</strong> to files on the server? Staff will be clocked out. Every check must be resolved first.</p>
         <button id="eod-confirm" class="btn-large">Export</button>
         <button id="eod-cancel" class="btn-large">Cancel</button>`);
     body.querySelector('#eod-cancel').addEventListener('click', closeModal);
@@ -2122,7 +2282,7 @@ function confirmEndOfDay() {
             .then(result => {
                 const weekly = result.weekly ? ` Weekly report ${result.weekly.start} to ${result.weekly.end} written to ${result.weekly.folder}.` : '';
                 document.getElementById('sum-status').textContent =
-                    `Exported ${result.date} to ${result.folder}: summary.csv, item_sales.csv, hourly.csv.${weekly}`;
+                    `Exported ${result.date} to ${result.folder}: summary.csv, item_sales.csv, hourly.csv, open_checks.csv, cancellations.csv.${weekly}`;
             })
             .catch(error => alert('End of day failed: ' + error.message));
     });
@@ -2830,7 +2990,9 @@ const SCREENS = {
     '/barseats': renderBar,
     '/kitchen': renderKitchen,
     '/timecard': renderTimeCard,
+    '/inventory': renderInventory,
     '/summary': renderSummary,
+    '/profitability': renderProfitability,
     '/employees': renderEmployees,
     '/recipes': renderRecipes,
     '/devices': renderDevices,
@@ -3048,7 +3210,7 @@ const MENU_LABELS = {
     '/home': 'Home', '/login': 'Login',
     '/command': 'Command Center', '/reports': 'Reports', '/host': 'Host', '/server': 'Server',
     '/bar': 'Drink Queue', '/barseats': 'Bar Seats', '/kitchen': 'Kitchen', '/timecard': 'Time Card',
-    '/summary': 'Daily Summary', '/employees': 'Employees', '/recipes': 'Recipes',
+    '/inventory': 'Inventory', '/profitability': 'Estimated P&L', '/summary': 'Daily Summary', '/employees': 'Employees', '/recipes': 'Recipes',
     '/devices': 'Device Management', '/display': 'Connect a Screen', '/security': 'Sign-in Security', '/lookin': 'Look-in',
     '/permissions': 'Permissions', '/audit': 'Audit Log'
 };
@@ -3081,12 +3243,12 @@ function renderMenu() {
     if (!state.employee) {
         paths = portalMode === 'lookin' ? ['/lookin'] : ['/home', '/login', '/timecard', '/display', '/lookin'];
     } else if (state.employee.role === 'admin') {
-        paths = ['/command', '/summary', '/reports', '/host', '/server', '/barseats', '/bar', '/kitchen', '/timecard', '/security'];
+        paths = ['/command', '/summary', '/reports', '/inventory', '/host', '/server', '/barseats', '/bar', '/kitchen', '/timecard', '/security'];
         if (isOwner()) paths = paths.concat(OWNER_PATHS);  // a manager runs the floor; KISoffice is the owner's
     } else {
         paths = state.employee.role === 'bartender'
-            ? ['/barseats', '/bar', '/timecard']
-            : [stationFor(state.employee.role), '/timecard'];
+            ? ['/barseats', '/bar', '/timecard','/inventory']
+            : [stationFor(state.employee.role), '/timecard','/inventory'];
     }
     menu.innerHTML = '<h3 class="side-menu-title">Menu</h3>';
     paths.forEach((path, index) => {
@@ -3207,6 +3369,7 @@ window.KIS = {
 // Clear intervals when leaving kitchen screen
 // Stop every screen's refresh timer (kitchen tickets, command center)
 function stopScreenTimers() {
+    stopStockMic();
     clearKitchenInterval();
     stopTicketPanel();
     stopDisplayTimer();

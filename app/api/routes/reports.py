@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, require_roles
 from app.services.reports import daily_sales, food_usage
-from app.services.daily_reports import day_summary, item_sales
+from app.services.daily_reports import day_summary, item_sales, open_checks
 from app.schemas.report import DailySalesOut, FoodUsageOut
 from datetime import date
 
@@ -39,6 +39,12 @@ def get_day_summary(
 ):
     """Total sales, number of tickets and average ticket for one business day (default today)."""
     return day_summary(db, day)
+
+
+@router.get("/reports/open-checks")
+def get_open_checks(day: date | None = None, db: Session = Depends(get_db),
+                    employee=Depends(require_roles("admin"))):
+    return open_checks(db, day)
 
 
 @router.get("/reports/items")

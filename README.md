@@ -95,7 +95,8 @@ scenario from the requirements (A11) through the HTTP API.
 1. **Party system shared with Bar and Server:** Host, Server, and Bar all work from the same party record, so each seat has one party and one open order whichever station opened it.
 2. **Completing an order:** the server (or bartender for bar seats, or admin) marks it complete on their screen.
 3. **Kitchen finish:** Bump clears a whole ticket (one order, one track) at once.
-4. **Clearing a table:** Send to Payment closes the party and completes its open order. Servers do this for their own tables, bartenders for bar seats, hosts for tables, and admins for any seat. Payment is assumed accepted; this is the hook for later payment integration.
+4. **End-of-day reconciliation:** In Daily Summary, click Open checks to review outstanding amounts by ticket, table and server, including earlier tickets. End of Day blocks until all checks are resolved. Managers can review and cancel an unpaid check with a reason; cancellations.csv records those checks separately. Closed-check sales reflect completed checks, while item totals reflect lines sent during the selected day.
+5. **Clearing a table:** Send to Payment closes the party and completes its open order. Servers do this for their own tables, bartenders for bar seats, hosts for tables, and admins for any seat. Payment is assumed accepted; this is the hook for later payment integration.
 5. **Bar tickets:** drink items appear as a ticket list on the Bar screen, alongside the BAR1–BAR10 seat circles.
 
 ## Access levels and going live
@@ -122,9 +123,21 @@ Every employee card has an access level, separate from the stations they work:
 To go live with a real business: run `venv/bin/python -m app.cli create-owner "Your Name"`, sign in with the
 code it prints, turn on two-step sign-in, create a card for each employee, then archive the demo roster.
 
+## Inventory counting
+
+Open **Inventory** to start or resume the store count. Managers build the route shelf by shelf and choose the item and count units for each spot. Use the recipe ingredient name to connect an item to order usage. Define the conversion for each custom unit. Receipts store the original invoice line, pack conversion and freight; manual valuation changes only affect inventory reporting.
+
+The count screen silently starts microphone input on supported browsers using HTTPS or localhost and microphone permission. Review the captured number and unit, then tap **Next**. An ambiguous number requires a unit selection. Typed counts work without voice. Skip leaves a spot uncounted; enter zero to confirm an empty spot.
+
+Managers can return a submitted sheet for correction or accept it once. The first count establishes the opening balance. Subsequent exports show receipts, actual use, recipe use, signed count variance, and dollar values using the current cost at acceptance. Missing costs or conversions leave affected values blank. The sheet cutoff is submission time; count during a quiet period and post receipts before submission. Accepted reports retain their prices and balances.
+
 ## KISoffice (owner only)
 
 KISoffice is the owner's back office, at the bottom of the menu:
+
+**Estimated P&L** shows monthly closed-check sales, ingredient costs from ticket recipe snapshots, and hourly wages from timecards. Enter invoice unit prices and employee hourly rates under **Record an actual cost rate** with their effective dates. Missing rates or recipes are listed and prevent a complete profit estimate. Hourly wages exclude payroll taxes, benefits, and overtime premiums unless separately accounted for. Canceled items marked prepared at the station remain in food usage.
+
+Use **Add recurring obligation** for utilities, insurance, rent, debt, and other recurring bills. Monthly estimates spread quarterly and annual expenses across their covered months, starting in the first due month. Debt principal appears in payments due and is excluded from expenses. End the old schedule and add a replacement when a recurring bill changes. The monthly CSV is an estimate for reconciliation against the books.
 
 - **Employees:** the employee cards.
 - **Permissions:** a grid with every employee down the side and the access levels (Team Member, Manager,
@@ -215,7 +228,7 @@ app/
   seed/menu.csv   seed menu with generic recipes (placeholders to review)
   static/     front end (index.html, app.js, styles.css)
   templates/receipt.txt   guest receipt layout (edit this)
-alembic/      migrations (0001_initial through 0007_audit_log)
+alembic/      migrations (0001_initial through 0010_inventory)
 tests/
 ```
 

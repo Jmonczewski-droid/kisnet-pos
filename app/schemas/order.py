@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 from typing import List, Optional, Union
 from pydantic import BaseModel, Field
 from app.core.constants import CATEGORIES
@@ -53,6 +54,7 @@ class TicketUpdateIn(BaseModel):
 
 
 class TicketSendIn(BaseModel):
+    request_id: Optional[UUID] = None
     items: List[OrderItemIn] = []
     updates: List[TicketUpdateIn] = []
     voids: List[int] = []

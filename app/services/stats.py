@@ -30,7 +30,7 @@ def day_stats(session: Session, day: Optional[date]) -> dict:
     # Sales: non-voided lines sent during the day, bucketed by local hour
     sales_by_hour = [0] * 24
     lines = (
-        session.query(OrderItem)
+        session.query(OrderItem).join(Order).filter(Order.status != "canceled")
         .filter(OrderItem.sent_at >= start, OrderItem.sent_at < end, OrderItem.voided == False)  # noqa: E712
         .all()
     )

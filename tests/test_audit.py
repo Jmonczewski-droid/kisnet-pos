@@ -110,6 +110,7 @@ def test_voids_forced_clock_outs_and_end_of_day_are_recorded(client, login):
     client.post(f"{API}/parties/{party['id']}/send", headers=server,
                 json={"items": [], "updates": [], "voids": [order["items"][0]["id"]]})
     client.post(f"{API}/admin/clock-out/{server_id}", headers=owner)
+    client.post(f"{API}/parties/{party['id']}/close", headers=host)
     client.post(f"{API}/admin/end-of-day", headers=owner)
     # End of day clocks everyone out, the owner included: sign back in to read the log
     client.post(f"{API}/auth/clock-in", json={"code": "ADM1", "pin": "1234"})

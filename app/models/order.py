@@ -4,6 +4,15 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 
+class TicketSubmission(Base):
+    __tablename__ = "ticket_submissions"
+    request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    employee_id: Mapped[int] = mapped_column(Integer)
+    party_id: Mapped[int] = mapped_column(Integer)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    response: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
 class Order(Base):
     __tablename__ = "orders"
 

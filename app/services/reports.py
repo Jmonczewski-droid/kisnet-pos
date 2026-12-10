@@ -122,42 +122,27 @@ def food_usage(session: Session, start: date | None, end: date | None) -> dict:
     """
     start_utc, end_utc = resolve_range(start, end)
     
-    # Get all completed orders within the date range
-    completed_orders = session.query(Order).filter(
-        and_(
-            Order.completed_at >= start_utc,
-            Order.completed_at < end_utc,
-            Order.status == "completed"
-        )
-    ).all()
-    
-    # Aggregate usage by ingredients
+    from app.models import Cancellation
+    from sqlalchemy import or_
+    # Prepared lines on canceled checks still consume ingredients.
+    first_day = start_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(settings.BUSINESS_TIMEZONE)).date()
+    last_day = (end_utc - timedelta(microseconds=1)).replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(settings.BUSINESS_TIMEZONE)).date()
+    lines = (session.query(OrderItem).join(Order)
+             .outerjoin(Cancellation, Cancellation.order_id == Order.id)
+             .filter(OrderItem.voided.is_(False), or_(
+                 and_(Order.status == "completed", Order.completed_at >= start_utc, Order.completed_at < end_utc),
+                 and_(Order.status == "canceled", OrderItem.bumped_at.isnot(None),
+                      Cancellation.day.between(first_day, last_day)))))
     usage_data = {}
-    
-    for order in completed_orders:
-        for item in order.items:
-            # Skip voided items
-            if item.voided:
-                continue
-                
-            for ingredient in item.ingredients:
-                ing_name = ingredient.ingredient
-                qty = ingredient.qty * item.qty  # Scale by quantity of the item purchased
-                unit = ingredient.unit
-                
-                if ing_name not in usage_data:
-                    usage_data[ing_name] = {"qty": 0, "unit": unit}
-                
-                usage_data[ing_name]["qty"] += qty
-    
+    for item in lines:
+        for ingredient in item.ingredients:
+            key = (ingredient.ingredient, ingredient.unit)
+            usage_data[key] = usage_data.get(key, 0) + ingredient.qty * item.qty
+
     # Convert to list of FoodUsageRow objects and sort by ingredient name
     rows = []
-    for name in sorted(usage_data.keys()):
-        row = {
-            "ingredient": name,
-            "unit": usage_data[name]["unit"],
-            "qty": usage_data[name]["qty"]
-        }
+    for (name, unit), qty in sorted(usage_data.items()):
+        row = {"ingredient": name, "unit": unit, "qty": qty}
         rows.append(row)
         
     return {

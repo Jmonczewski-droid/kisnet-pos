@@ -52,8 +52,16 @@ def test_item_sales_most_popular_first_with_food_and_drink_split(db, busy_day):
     assert items["food"][0]["qty"] == 3 and items["food"][1]["qty"] == 1
 
 
+def close_sample_checks(db):
+    from app.services.parties import close_party
+    owner = db.query(Employee).filter_by(code="ADM1").one()
+    for party in db.query(Party).all():
+        close_party(db, owner, party.id)
+
+
 def test_end_of_day_writes_csv_files(db, busy_day, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "EXPORT_DIR", str(tmp_path))
+    close_sample_checks(db)
     result = end_of_day(db, busy_day)
 
     summary_rows = list(csv.reader(open(result["files"]["summary"])))
@@ -74,6 +82,7 @@ def test_weekly_report_after_seven_saved_days(db, busy_day, tmp_path, monkeypatc
     for offset in range(6, 0, -1):
         (tmp_path / (busy_day - timedelta(days=offset)).isoformat()).mkdir()
 
+    close_sample_checks(db)
     result = end_of_day(db, busy_day)  # the seventh saved day triggers the weekly report
 
     assert result["weekly"] is not None
@@ -84,3 +93,15 @@ def test_weekly_report_after_seven_saved_days(db, busy_day, tmp_path, monkeypatc
     weekly_rows = list(csv.reader(open(expected / "summary.csv")))
     assert weekly_rows[-1][0] == "TOTAL" and weekly_rows[-1][1] == "62.00" and weekly_rows[-1][2] == "2"
     assert end_of_day(db, busy_day)["weekly"] is None  # no second report the same day
+
+
+def test_open_check_reconciliation(client, db, login, busy_day, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "EXPORT_DIR", str(tmp_path))
+    url = f"/api/v1/reports/open-checks?day={busy_day}"
+    assert client.get(url, headers=login("SRV1")).status_code == 403
+    rows = client.get(url, headers=login("ADM1")).json()
+    assert [(r["seat"], r["amount_cents"]) for r in rows] == [("A1", 3600), ("A2", 2600)]
+    close_sample_checks(db)
+    result = end_of_day(db, busy_day)
+    with open(result["files"]["open_checks"], encoding="utf-8") as handle:
+        assert [r["amount"] for r in csv.DictReader(handle)] == []

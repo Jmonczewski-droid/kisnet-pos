@@ -1,5 +1,8 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+import hashlib
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.models.order import TicketSubmission
 from app.api.deps import get_current_employee, get_db
 from app.services.orders import (
     add_items,
@@ -37,8 +40,26 @@ async def send_order_ticket(
     if not party:
         raise HTTPException(status_code=404, detail="Party not found")
     try:
+        submission = None
+        if ticket.request_id is not None:
+            key = str(ticket.request_id)
+            fingerprint = hashlib.sha256(ticket.model_dump_json().encode()).hexdigest()
+            submission = TicketSubmission(request_id=key, employee_id=current_employee.id,
+                                          party_id=party_id, fingerprint=fingerprint)
+            db.add(submission)
+            try:
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                previous = db.get(TicketSubmission, key)
+                if previous is None:
+                    raise
+                if (previous.employee_id != current_employee.id or previous.party_id != party_id
+                        or previous.fingerprint != fingerprint):
+                    raise HTTPException(409, "Request ID already used for a different send")
+                return OrderOut.model_validate_json(previous.response)
         before = _open_item_ids(db, party_id)
-        order = send_ticket(db, current_employee, party, ticket.items, ticket.updates, ticket.voids)
+        order = send_ticket(db, current_employee, party, ticket.items, ticket.updates, ticket.voids, submission=submission)
         # Print only what this send touched: new lines, changed lines and voids
         touched = ([item.id for item in order.items if item.id not in before]
                    + [update.item_id for update in ticket.updates] + list(ticket.voids))

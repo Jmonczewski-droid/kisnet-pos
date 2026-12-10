@@ -3,7 +3,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import func
+from fastapi import HTTPException
+from app.services.closeout import cancellation_report, lock_orders
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -16,20 +18,25 @@ def _day_items(session: Session, day):
     """Non-voided lines sent during the business day."""
     _, start, end, _ = _business_day(day)
     return (
-        session.query(OrderItem)
+        session.query(OrderItem).join(Order).filter(Order.status != "canceled")
         .filter(OrderItem.sent_at >= start, OrderItem.sent_at < end, OrderItem.voided == False)  # noqa: E712
     )
 
 
 def day_summary(session: Session, day) -> dict:
     """Total sales, number of tickets and average ticket for one business day."""
-    day, _, _, _ = _business_day(day)
+    day, start, end, _ = _business_day(day)
     lines = _day_items(session, day).all()
     total = sum(line.unit_price_cents * line.qty for line in lines)
     tickets = len({line.order_id for line in lines})
+    closed_sales = (session.query(func.sum(OrderItem.unit_price_cents * OrderItem.qty))
+                    .join(Order, Order.id == OrderItem.order_id)
+                    .filter(Order.status == "completed", Order.completed_at >= start,
+                            Order.completed_at < end, OrderItem.voided.is_(False)).scalar() or 0)
     return {
         "date": day,
         "total_sales_cents": total,
+        "closed_sales_cents": closed_sales,
         "ticket_count": tickets,
         "average_ticket_cents": round(total / tickets) if tickets else 0,
     }
@@ -57,8 +64,28 @@ def item_sales(session: Session, day) -> dict:
     }
 
 
+def open_checks(session: Session, day):
+    """All outstanding checks that would block an EOD run, including after midnight."""
+    from app.models import Employee
+    amount = func.coalesce(func.sum(case(
+        (OrderItem.voided.is_(False), OrderItem.qty * OrderItem.unit_price_cents), else_=0)), 0)
+    rows = (session.query(Order.id, Party.seat, Party.party_name, Employee.name, Order.opened_at, amount)
+            .join(Party, Party.id == Order.party_id)
+            .outerjoin(Employee, Employee.id == Party.server_id)
+            .outerjoin(OrderItem, OrderItem.order_id == Order.id)
+            .filter(Order.status == "open")
+            .group_by(Order.id, Party.seat, Party.party_name, Employee.name, Order.opened_at)
+            .order_by(Order.opened_at, Order.id).all())
+    return [{"id": id_, "seat": seat, "party": party, "server": server, "opened_at": opened,
+             "amount_cents": cents} for id_, seat, party, server, opened, cents in rows]
+
+
 def end_of_day(session: Session, day) -> dict:
     """Write the day's summary, item sales and hourly figures as CSV files; returns the folder and files."""
+    lock_orders(session)
+    count = session.query(Order).filter_by(status="open").count()
+    if count:
+        raise HTTPException(409, f"Resolve {count} open check(s) before end of day")
     summary = day_summary(session, day)
     items = item_sales(session, day)
     hours = day_stats(session, day)["hours"]
@@ -66,6 +93,20 @@ def end_of_day(session: Session, day) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
 
     files = {}
+    with open(folder / "cancellations.csv", "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["check", "at_utc", "employee", "reason", "amount", "items"])
+        for row in cancellation_report(session, summary["date"]):
+            writer.writerow([row["id"], row["at"].isoformat(), row["actor"], row["reason"],
+                             f"{row['amount_cents'] / 100:.2f}", ", ".join(f"{i['qty']} x {i['name']}" for i in row["items"])])
+    files["cancellations"] = str(folder / "cancellations.csv")
+    with open(folder / "open_checks.csv", "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["check", "table", "party", "server", "opened_utc", "amount"])
+        for check in open_checks(session, summary["date"]):
+            writer.writerow([check["id"], check["seat"], check["party"], check["server"],
+                             check["opened_at"].isoformat(), f"{check['amount_cents'] / 100:.2f}"])
+    files["open_checks"] = str(folder / "open_checks.csv")
     with open(folder / "summary.csv", "w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["date", "total_sales", "tickets", "average_ticket"])
@@ -95,24 +136,21 @@ def end_of_day(session: Session, day) -> dict:
 
 
 def reset_for_new_day(session: Session) -> dict:
-    """Clock everyone out, complete open orders, close open tables. Employees, menu and history are kept."""
+    """Clock everyone out and release tables with no outstanding check. Employees, menu and history are kept."""
     now = utcnow()
     clocked_out = 0
     for entry in session.query(TimeEntry).filter(TimeEntry.clocked_out_at.is_(None)).all():
         entry.clocked_out_at = now
         entry.token_hash = None
         clocked_out += 1
-    orders_completed = 0
-    for order in session.query(Order).filter(Order.status == "open").all():
-        order.status = "completed"
-        order.completed_at = now
-        orders_completed += 1
     tables_closed = 0
-    for party in session.query(Party).filter(Party.closed_at.is_(None)).all():
+    empty_tables = session.query(Party).filter(
+        Party.closed_at.is_(None), ~Party.orders.any(Order.status == "open"))
+    for party in empty_tables.all():
         party.closed_at = now
         tables_closed += 1
     session.commit()
-    return {"clocked_out": clocked_out, "orders_completed": orders_completed, "tables_closed": tables_closed}
+    return {"clocked_out": clocked_out, "orders_completed": 0, "tables_closed": tables_closed}
 
 
 def _export_root() -> Path:

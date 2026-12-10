@@ -22,18 +22,11 @@ def test_end_of_day_clocks_out_closes_and_keeps_history(db, tmp_path, monkeypatc
     before = day_summary(db, today)
     employees, menu_items = db.query(Employee).count(), db.query(MenuItem).count()
 
-    result = end_of_day(db, today)
-
-    assert result["reset"]["clocked_out"] == 1
-    assert result["reset"]["tables_closed"] == 1
-    assert result["reset"]["orders_completed"] == 1
-    db.expire_all()
-    assert db.query(TimeEntry).filter(TimeEntry.clocked_out_at.is_(None)).count() == 0
-    assert db.query(TimeEntry).filter(TimeEntry.token_hash.isnot(None)).count() == 0
-    assert db.query(Party).filter(Party.closed_at.is_(None)).count() == 0
-    assert db.query(Order).filter(Order.status == "open").count() == 0
-    assert db.query(Employee).count() == employees
-    assert db.query(MenuItem).count() == menu_items
-    after = day_summary(db, today)
-    assert after["total_sales_cents"] == before["total_sales_cents"]
-    assert after["ticket_count"] == before["ticket_count"]
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as error:
+        end_of_day(db, today)
+    assert error.value.status_code == 409
+    assert not list(tmp_path.iterdir())
+    assert db.query(TimeEntry).filter(TimeEntry.token_hash == "x").count() == 1
+    assert db.query(Order).filter_by(status="open").count() == 1

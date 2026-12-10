@@ -156,7 +156,7 @@ def backdate(db, tickets: list, day: date, rng: random.Random, first_entry_id: i
                 item.bumped_at = item.sent_at + timedelta(minutes=rng.randint(5, 15))
         if ticket["closed"]:
             completed = opened + timedelta(minutes=rng.randint(30, 60))
-            order.status = "completed"
+            assert order.status == "completed" and party.closed_at is not None, "Close did not complete ticket"
             order.completed_at = completed
             party.closed_at = completed
 
@@ -173,14 +173,19 @@ def check(db, tickets: list, day: date, leave_open: int) -> bool:
     open_orders = sum(1 for order in orders if order.status == "open")
     completed = sum(1 for order in orders if order.status == "completed")
     sales = sum(item.unit_price_cents * item.qty for order in orders for item in order.items if not item.voided)
+    outstanding = sum(item.unit_price_cents * item.qty for order in orders if order.status == "open"
+                      for item in order.items if not item.voided)
+    from app.services.reports import daily_sales
+    reported = sum(row["sales_cents"] for row in daily_sales(db, day, day)["rows"])
     outside = db.query(OrderItem).filter((OrderItem.sent_at < start) | (OrderItem.sent_at >= end)).count()
     checks = [
         ("tickets for the day", len(orders) == len(tickets), f"{len(orders)} of {len(tickets)}"),
         ("still open", open_orders == leave_open, f"{open_orders} of {leave_open}"),
         ("completed", completed == len(tickets) - leave_open, f"{completed}"),
-        ("sales above zero", sales > 0, f"${sales / 100:.2f}"),
+        ("closed-check sales", reported == sales - outstanding, f"${reported / 100:.2f}"),
         ("times inside the day", outside == 0, f"{outside} outside"),
     ]
+    print(f"Open-check value: ${outstanding / 100:.2f}")
     for name, passed, detail in checks:
         print(f"{'ok  ' if passed else 'FAIL'} {name}: {detail}")
     passed_all = all(passed for _, passed, _ in checks)
