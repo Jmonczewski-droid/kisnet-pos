@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db
 from app.models import Employee
 from app.schemas.auth import ClockInIn
+from app.services import audit
 from app.services import lookin as service
 from app.services.auth import AuthError
 
@@ -32,6 +33,7 @@ def lookin_login(data: ClockInIn, db: Session = Depends(get_db)):
     except AuthError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail,
                             headers={"X-Error-Code": e.code} if e.code else None)
+    audit.record(db, employee, "auth.lookin", "Signed in to the look-in portal")
     return {"token": token, "name": employee.name, "access": employee.access}
 
 

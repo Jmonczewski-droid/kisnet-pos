@@ -111,6 +111,9 @@ async def import_menu_route(
     
     try:
         items, recipe_lines = import_menu(db, text)
+        from app.services import audit
+        audit.record(db, current_employee, "recipe.import", "Imported the menu from a CSV file",
+                     f"{items} items, {recipe_lines} recipe lines")
         return {"items": items, "recipe_lines": recipe_lines}
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

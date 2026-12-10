@@ -49,10 +49,16 @@ def _check_not_locked(employee: Employee) -> None:
 def _record_failure(session: Session, employee: Employee) -> None:
     """Count a wrong PIN or code; lock the sign-in for a few minutes after too many in a row."""
     employee.failed_attempts = (employee.failed_attempts or 0) + 1
-    if employee.failed_attempts >= MAX_FAILED_ATTEMPTS:
+    locked = employee.failed_attempts >= MAX_FAILED_ATTEMPTS
+    if locked:
         employee.failed_attempts = 0
         employee.locked_until = utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
     session.commit()
+    if locked:
+        from app.services import audit
+        audit.record(session, employee, "auth.lockout",
+                     f"Sign-in for {employee.code} {employee.name} locked for {LOCKOUT_MINUTES} minutes",
+                     f"{MAX_FAILED_ATTEMPTS} wrong PINs or codes in a row")
 
 
 def _record_success(session: Session, employee: Employee) -> None:

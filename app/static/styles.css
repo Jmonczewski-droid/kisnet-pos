@@ -445,7 +445,7 @@ th {
 /* The SENT box in the order sidebar is red */
 .ticket-badge.sent-badge { background-color: #c0392b; color: #fff; }
 
-/* System screens */
+/* KISoffice screens */
 .side-menu-section { margin-top: 14px; }
 .checkbox-row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .ingredient-row { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 6px; margin-bottom: 6px; }
@@ -571,3 +571,14 @@ td { border-color: var(--parchment-dark) !important; }
 .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
 .lookin-updated { font-size: 14px; margin: 4px 0 0; }
 @media (max-width: 768px) { .display-header h2 { margin-left: 48px; } }
+
+/* Permissions grid and audit log */
+.permission-grid th, .permission-grid td { text-align: center; vertical-align: middle; }
+.permission-grid th[scope="row"] { text-align: left; background: transparent; color: inherit; font-weight: bold; }
+.permission-grid th[scope="row"] small { display: block; font-weight: normal; opacity: 0.75; }
+.permission-grid .permission-help td { font-size: 13px; font-weight: normal; text-align: center; }
+.permission-cell { display: flex; justify-content: center; align-items: center; min-height: 44px; cursor: pointer; margin: 0; }
+.permission-cell input { width: 22px; height: 22px; margin: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.audit-table td { vertical-align: top; }
+.audit-when { white-space: nowrap; }

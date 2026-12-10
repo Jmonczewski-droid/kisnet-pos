@@ -58,8 +58,8 @@ function stationFor(role) {
     return { admin: '/command', host: '/host', server: '/server', bartender: '/bar', kitchen: '/kitchen' }[role];
 }
 
-// Database management screens: the owner only
-const OWNER_PATHS = ['/employees', '/recipes', '/devices'];
+// KISoffice (database management): the owner only
+const OWNER_PATHS = ['/employees', '/permissions', '/recipes', '/devices', '/audit'];
 
 function isOwner() {
     return !!state.employee && state.employee.access === 'owner';
@@ -877,7 +877,7 @@ function renderCommand(root) {
     }, 10000);
 }
 
-// System > Employees and Recipes (admin): edit, deactivate, reactivate and archive
+// KISoffice > Employees and Recipes (owner): edit, deactivate, reactivate and archive
 const POSITION_OPTIONS = ['host', 'server', 'bartender', 'kitchen'];  // stations; access level decides management rights
 const ACCESS_LABELS = { owner: 'Owner', manager: 'Manager', team: 'Team Member' };
 const ACCESS_HELP = {
@@ -1909,6 +1909,153 @@ function loadLookin(root) {
         });
 }
 
+// ---------------------------------------------------------------------------------------------
+// KISoffice > Permissions (owner): every employee down the side, the access levels across the top
+// ---------------------------------------------------------------------------------------------
+const ACCESS_ORDER = ['team', 'manager', 'owner'];
+let permissionRows = [];
+
+function renderPermissions(root) {
+    root.innerHTML = `
+        <div class="card">
+            <h2>Permissions</h2>
+            <p>Choose what each person is allowed to do. Changes take effect straight away and are recorded in the Audit Log.</p>
+            <p id="perm-status" class="status-note"></p>
+            <div id="perm-grid"></div>
+        </div>`;
+    root.querySelector('#perm-grid').addEventListener('change', handlePermissionChange);
+    loadPermissions();
+}
+
+function loadPermissions() {
+    const box = document.getElementById('perm-grid');
+    if (!box) return;
+    api('/api/v1/admin/roster')
+        .then(rows => {
+            permissionRows = rows;
+            box.innerHTML = `
+                <table class="data-table permission-grid">
+                    <thead>
+                        <tr><th>Employee</th>${ACCESS_ORDER.map(level => `<th>${ACCESS_LABELS[level]}</th>`).join('')}</tr>
+                        <tr class="permission-help"><td></td>${ACCESS_ORDER.map(level => `<td>${escapeHtml(ACCESS_HELP[level])}</td>`).join('')}</tr>
+                    </thead>
+                    <tbody>${rows.map(row => `
+                        <tr style="${row.status === 'inactive' ? 'opacity: 0.6' : ''}">
+                            <th scope="row">${escapeHtml(row.name)}<small>${escapeHtml(row.code)}${row.status === 'inactive' ? ', inactive' : ''}</small></th>
+                            ${ACCESS_ORDER.map(level => `
+                                <td><label class="permission-cell" title="${escapeHtml(row.name)}: ${ACCESS_LABELS[level]}">
+                                    <input type="radio" name="perm-${row.id}" data-id="${row.id}" value="${level}"${row.access === level ? ' checked' : ''}>
+                                    <span class="visually-hidden">${escapeHtml(row.name)}: ${ACCESS_LABELS[level]}</span>
+                                </label></td>`).join('')}
+                        </tr>`).join('')}</tbody>
+                </table>`;
+        })
+        .catch(error => {
+            box.innerHTML = `<p class="status-note">Could not load the employees (${escapeHtml(error.message)}).</p>`;
+        });
+}
+
+function handlePermissionChange(event) {
+    const input = event.target.closest('input[type="radio"]');
+    if (!input) return;
+    const id = Number(input.dataset.id);
+    const row = permissionRows.find(item => item.id === id);
+    const level = input.value;
+    const status = document.getElementById('perm-status');
+    const isSelf = state.employee && state.employee.id === id;
+    let question = '';
+    if (level === 'owner') question = `Make ${row.name} an Owner? They will have full access, including the employee database and these permissions.`;
+    else if (isSelf) question = `Change your own access to ${ACCESS_LABELS[level]}? You will lose access to KISoffice.`;
+    if (question && !window.confirm(question)) { loadPermissions(); return; }
+    api(`/api/v1/admin/employees/${id}`, { method: 'PATCH', body: JSON.stringify({ access: level }) })
+        .then(() => {
+            status.textContent = `${row.name} is now ${ACCESS_LABELS[level]}.`;
+            if (isSelf && level !== 'owner') {
+                // No longer an owner: this screen is closed to them now
+                api('/auth/me').then(me => { state.employee = me; goTo(stationFor(me.role)); }).catch(() => expireSession());
+                return;
+            }
+            loadPermissions();
+        })
+        .catch(error => {
+            status.textContent = `${row.name} was not changed: ${error.message}`;
+            loadPermissions();
+        });
+}
+
+// ---------------------------------------------------------------------------------------------
+// KISoffice > Audit Log (owner): who did what and when. It can be read but never edited.
+// ---------------------------------------------------------------------------------------------
+let auditOldestId = null;
+
+function renderAudit(root) {
+    root.innerHTML = `
+        <div class="card">
+            <h2>Audit Log</h2>
+            <p>A permanent record of who did what and when. Entries cannot be changed or deleted.</p>
+            <div class="week-nav">
+                <div class="form-group"><label for="audit-area">Show</label>
+                    <select id="audit-area"><option value="">Everything</option></select></div>
+                <div class="form-group"><label for="audit-search">Search</label>
+                    <input type="text" id="audit-search" placeholder="Name, item, action..." maxlength="100"></div>
+            </div>
+            <p id="audit-status" class="status-note"></p>
+            <div id="audit-list"></div>
+            <button id="audit-more" class="btn-large" hidden>Show older entries</button>
+        </div>`;
+    let typing = null;
+    root.querySelector('#audit-area').addEventListener('change', () => loadAudit(false));
+    root.querySelector('#audit-search').addEventListener('input', () => {
+        clearTimeout(typing);
+        typing = setTimeout(() => loadAudit(false), 300);
+    });
+    root.querySelector('#audit-more').addEventListener('click', () => loadAudit(true));
+    loadAudit(false);
+}
+
+function auditRowsHtml(entries) {
+    return entries.map(entry => `
+        <tr>
+            <td class="audit-when">${escapeHtml(fmtDate(entry.at))}</td>
+            <td>${escapeHtml(entry.actor)}</td>
+            <td>${escapeHtml(entry.summary)}</td>
+            <td>${escapeHtml(entry.detail || '')}</td>
+        </tr>`).join('');
+}
+
+function loadAudit(older) {
+    const box = document.getElementById('audit-list');
+    if (!box) return;
+    const pageSize = 100;
+    const params = new URLSearchParams({ limit: String(pageSize) });
+    const area = document.getElementById('audit-area').value;
+    const search = document.getElementById('audit-search').value.trim();
+    if (area) params.set('area', area);
+    if (search) params.set('search', search);
+    if (older && auditOldestId) params.set('before_id', String(auditOldestId));
+    api(`/api/v1/admin/audit?${params}`)
+        .then(data => {
+            const select = document.getElementById('audit-area');
+            if (select.options.length === 1) {
+                Object.entries(data.areas).forEach(([value, label]) => select.add(new Option(label, value)));
+            }
+            document.getElementById('audit-status').textContent = '';
+            const entries = data.entries;
+            if (!older) {
+                box.innerHTML = entries.length === 0 ? '<p>Nothing recorded for this view.</p>' : `
+                    <table class="data-table audit-table">
+                        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead>
+                        <tbody id="audit-rows">${auditRowsHtml(entries)}</tbody>
+                    </table>`;
+            } else {
+                document.getElementById('audit-rows').insertAdjacentHTML('beforeend', auditRowsHtml(entries));
+            }
+            if (entries.length > 0) auditOldestId = entries[entries.length - 1].id;
+            document.getElementById('audit-more').hidden = entries.length < pageSize;
+        })
+        .catch(error => { document.getElementById('audit-status').textContent = `Could not load the log (${error.message}).`; });
+}
+
 // Daily Summary (admin): totals for one business day, items by popularity, and the End of Day export
 function renderSummary(root) {
     root.innerHTML = `
@@ -2688,6 +2835,8 @@ const SCREENS = {
     '/recipes': renderRecipes,
     '/devices': renderDevices,
     '/security': renderSecurity,
+    '/permissions': renderPermissions,
+    '/audit': renderAudit,
     '/lookin': renderLookin,
     '/display': renderDisplay,
     '/home': renderHome
@@ -2900,7 +3049,8 @@ const MENU_LABELS = {
     '/command': 'Command Center', '/reports': 'Reports', '/host': 'Host', '/server': 'Server',
     '/bar': 'Drink Queue', '/barseats': 'Bar Seats', '/kitchen': 'Kitchen', '/timecard': 'Time Card',
     '/summary': 'Daily Summary', '/employees': 'Employees', '/recipes': 'Recipes',
-    '/devices': 'Device Management', '/display': 'Connect a Screen', '/security': 'Sign-in Security', '/lookin': 'Look-in'
+    '/devices': 'Device Management', '/display': 'Connect a Screen', '/security': 'Sign-in Security', '/lookin': 'Look-in',
+    '/permissions': 'Permissions', '/audit': 'Audit Log'
 };
 
 // The three-bar menu sits outside the screens, so it is available on every page
@@ -2932,7 +3082,7 @@ function renderMenu() {
         paths = portalMode === 'lookin' ? ['/lookin'] : ['/home', '/login', '/timecard', '/display', '/lookin'];
     } else if (state.employee.role === 'admin') {
         paths = ['/command', '/summary', '/reports', '/host', '/server', '/barseats', '/bar', '/kitchen', '/timecard', '/security'];
-        if (isOwner()) paths = paths.concat(OWNER_PATHS);  // a manager runs the floor; the System section is the owner's
+        if (isOwner()) paths = paths.concat(OWNER_PATHS);  // a manager runs the floor; KISoffice is the owner's
     } else {
         paths = state.employee.role === 'bartender'
             ? ['/barseats', '/bar', '/timecard']
@@ -2940,9 +3090,9 @@ function renderMenu() {
     }
     menu.innerHTML = '<h3 class="side-menu-title">Menu</h3>';
     paths.forEach((path, index) => {
-        // The owner's System section (Employees, Recipes, Device Management, Owner Security) sits under its own heading
+        // The owner's KISoffice section (Employees, Permissions, Recipes, Device Management, Audit Log) sits under its own heading
         if (path === OWNER_PATHS[0]) {
-            menu.insertAdjacentHTML('beforeend', '<h3 class="side-menu-title side-menu-section">System</h3>');
+            menu.insertAdjacentHTML('beforeend', '<h3 class="side-menu-title side-menu-section">KISoffice</h3>');
         }
         const link = document.createElement('a');
         link.href = `#${path}`;

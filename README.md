@@ -39,7 +39,7 @@ Every employee clocks in with their own code and PIN and lands on the screen for
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2.0, Alembic migrations, Pydantic
 - **Database:** SQLite by default; PostgreSQL can be configured through a SQLAlchemy URL (not yet tested)
 - **Front end:** plain HTML, CSS, and JavaScript, with no build step
-- **Testing:** 155 automated tests with pytest, including an end-to-end acceptance test of the full workflow through the HTTP API
+- **Testing:** 165 automated tests with pytest, including an end-to-end acceptance test of the full workflow through the HTTP API
 
 ## How it was built
 
@@ -122,6 +122,20 @@ Every employee card has an access level, separate from the stations they work:
 To go live with a real business: run `venv/bin/python -m app.cli create-owner "Your Name"`, sign in with the
 code it prints, turn on two-step sign-in, create a card for each employee, then archive the demo roster.
 
+## KISoffice (owner only)
+
+KISoffice is the owner's back office, at the bottom of the menu:
+
+- **Employees:** the employee cards.
+- **Permissions:** a grid with every employee down the side and the access levels (Team Member, Manager,
+  Owner) across the top. Pick a level to change it; it takes effect immediately.
+- **Recipes** and **Device Management.**
+- **Audit Log:** a permanent record of who did what and when. It records sign-ins, lockouts, PIN and
+  two-step changes, employee cards and permission changes, recipe and price changes, menu imports, device
+  changes, voided items, forced clock-outs, end of day, and anything done from the server console. It can be
+  filtered and searched. Entries cannot be edited or deleted, and PINs, addresses and birth dates are never
+  copied into it.
+
 ## Look-in portal (remote, real time)
 
 The look-in portal lets the owner and managers see today's business from outside the restaurant, live:
@@ -147,7 +161,7 @@ The same page is also on the main POS at `#/lookin` for use inside the restauran
 
 ## Device management
 
-Owner > System > **Device Management** is where printers and screens are connected.
+Owner > KISoffice > **Device Management** is where printers and screens are connected.
 
 - **Printers** are network receipt/kitchen printers (ESC/POS on port 9100). Give each one a name, its IP
   address, and what it prints: any of the Bar, Apps, Hot and Cold ticket tracks, and/or guest receipts.
@@ -185,6 +199,7 @@ Base path `/api/v1`. Interactive docs at `/docs`.
 - `devices` (a paired monitor, using its own token): `POST /devices/pair`, `GET /devices/me`, `GET /devices/tickets`,
   `POST /devices/tickets/{order_id}/{track}/bump`, `POST /devices/disconnect`
 - `lookin` (owner/manager, own token, read-only): `POST /lookin/login`, `GET /lookin`, `POST /lookin/logout`
+- `audit` (owner, read-only): `GET /admin/audit?area=&search=&limit=&before_id=`
 - `reports` (admin): `GET /reports/daily-sales`, `GET /reports/food-usage` (both take `start` and `end` as YYYY-MM-DD)
 
 ## Layout
@@ -200,7 +215,7 @@ app/
   seed/menu.csv   seed menu with generic recipes (placeholders to review)
   static/     front end (index.html, app.js, styles.css)
   templates/receipt.txt   guest receipt layout (edit this)
-alembic/      migrations (0001_initial through 0006_lookin_sessions)
+alembic/      migrations (0001_initial through 0007_audit_log)
 tests/
 ```
 

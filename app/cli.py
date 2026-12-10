@@ -70,6 +70,9 @@ def create_owner(name: str):
     try:
         data = SimpleNamespace(name=name, positions=[], access="owner", address=None, dob=None, hire_date=None, pin=pin)
         employee = add_employee(session, data)
+        from app.services import audit
+        audit.record(session, audit.SERVER_CONSOLE, "employee.create",
+                     f"Created the owner card for {employee.code} {employee.name}", "access: Owner; starter PIN issued")
         print(f"Owner created: {employee.name}, employee code {employee.code}.")
         print("Clock in with that code and the starter PIN; you will be asked to choose your own PIN.")
     finally:
@@ -91,6 +94,9 @@ def reset_two_step(code: str):
         employee.failed_attempts = 0
         employee.locked_until = None
         session.commit()
+        from app.services import audit
+        audit.record(session, audit.SERVER_CONSOLE, "auth.two_step_off",
+                     f"Reset two-step sign-in for {employee.code} {employee.name}")
         print(f"Two-step sign-in is off for {employee.code} {employee.name}. Set it up again under Sign-in Security.")
     finally:
         session.close()

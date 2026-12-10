@@ -5,5 +5,6 @@ from .party import Party
 from .order import Order, OrderItem, OrderItemIngredient
 from .device import Device
 from .lookin import LookinSession
+from .audit import AuditEntry
 
-__all__ = ["Employee", "TimeEntry", "MenuItem", "RecipeLine", "Party", "Order", "OrderItem", "OrderItemIngredient", "Device", "LookinSession"]
+__all__ = ["Employee", "TimeEntry", "MenuItem", "RecipeLine", "Party", "Order", "OrderItem", "OrderItemIngredient", "Device", "LookinSession", "AuditEntry"]

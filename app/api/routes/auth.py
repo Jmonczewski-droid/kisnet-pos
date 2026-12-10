@@ -8,6 +8,7 @@ from app.core.time import utcnow
 from app.api.deps import get_current_employee
 from app.models.employee import Employee
 from app.models.time_entry import TimeEntry
+from app.services import audit
 
 
 router = APIRouter()
@@ -37,6 +38,7 @@ def login_endpoint(clock_in_data: ClockInIn, db: Session = Depends(get_db)):
         employee, token = login(db, clock_in_data.code, clock_in_data.pin, clock_in_data.otp)
     except AuthError as e:
         raise _http(e)
+    audit.record(db, employee, "auth.login", f"Logged in at a station as {employee.role}")
     return TokenOut(token=token, employee=EmployeeOut.model_validate(employee))
 
 
@@ -60,9 +62,10 @@ def preview_endpoint(clock_in_data: ClockInIn, db: Session = Depends(get_db)):
 def change_pin_endpoint(data: PinChangeIn, db: Session = Depends(get_db)):
     """An employee sets their own PIN, proving who they are with their code and current PIN."""
     try:
-        change_pin(db, data.code, data.pin, data.new_pin)
+        employee = change_pin(db, data.code, data.pin, data.new_pin)
     except AuthError as e:
         raise _http(e)
+    audit.record(db, employee, "auth.pin_change", "Chose a new PIN")
     return {"changed": True}
 
 
@@ -88,17 +91,21 @@ def totp_setup_endpoint(user=Depends(get_current_employee), db: Session = Depend
 @router.post("/totp/enable")
 def totp_enable_endpoint(data: OtpIn, user=Depends(get_current_employee), db: Session = Depends(get_db)):
     try:
-        return totp_enable(db, _real_employee(db, user), data.otp)
+        result = totp_enable(db, _real_employee(db, user), data.otp)
     except AuthError as e:
         raise _http(e)
+    audit.record(db, user, "auth.two_step_on", "Turned on two-step sign-in")
+    return result
 
 
 @router.post("/totp/disable")
 def totp_disable_endpoint(data: OtpIn, user=Depends(get_current_employee), db: Session = Depends(get_db)):
     try:
-        return totp_disable(db, _real_employee(db, user), data.otp)
+        result = totp_disable(db, _real_employee(db, user), data.otp)
     except AuthError as e:
         raise _http(e)
+    audit.record(db, user, "auth.two_step_off", "Turned off two-step sign-in")
+    return result
 
 
 @router.post("/logout")

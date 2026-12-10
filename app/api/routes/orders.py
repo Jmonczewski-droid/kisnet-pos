@@ -13,6 +13,7 @@ from app.services.orders import (
 from app.schemas.order import OrderOut, OrderItemsIn, OrderItemPatch, TicketSendIn
 from app.models import Order, Party, OrderItem
 from app.services.devices import print_order_lines
+from app.services import audit
 
 router = APIRouter()
 
@@ -42,6 +43,13 @@ async def send_order_ticket(
         touched = ([item.id for item in order.items if item.id not in before]
                    + [update.item_id for update in ticket.updates] + list(ticket.voids))
         background.add_task(print_order_lines, order.id, touched)
+        if ticket.voids:
+            wanted = set(ticket.voids)
+            lines = [f"{item.qty} x {item.name} (${item.unit_price_cents * item.qty / 100:.2f})"
+                     for item in order.items if item.id in wanted]
+            audit.record(db, current_employee, "order.void",
+                         f"Voided {len(lines)} item{'s' if len(lines) != 1 else ''} at {party.seat} ({party.party_name})",
+                         "; ".join(lines))
         return order_out(order)
     except OrderError as e:
         raise HTTPException(status_code=e.status, detail=e.detail)
@@ -106,6 +114,9 @@ async def void_order_item(
     
     try:
         void_item(db, current_employee, item)
+        party = item.order.party
+        audit.record(db, current_employee, "order.void", f"Voided 1 item at {party.seat} ({party.party_name})",
+                     f"{item.qty} x {item.name} (${item.unit_price_cents * item.qty / 100:.2f})")
         return None
     except OrderError as e:
         raise HTTPException(status_code=e.status, detail=e.detail)
